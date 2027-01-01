@@ -14,7 +14,7 @@ LIC_FILES_CHKSUM = " \
 "
 
 SRC_URI = "git://github.com/argenox/noxtls.git;protocol=https;branch=master;destsuffix=git"
-SRCREV = "3e6c69e6e47bc50496f66000d7277848343e8b47"
+SRCREV = "131b18e47eada236d041408a7e3ab4c4b1e7d3ba"
 
 # Fix the Git destination across Scarthgap and Wrynose, whose default Git
 # destination differs. Older BitBake uses WORKDIR; newer releases use UNPACKDIR.

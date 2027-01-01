@@ -18,7 +18,7 @@ the validation commands below on a Linux runner, add its codename
 to that variable and update this table. The initial layer commit listed both
 releases before either had been tested.
 
-The upstream NoxTLS `v0.2.70` CMake build was checked outside BitBake, with and
+The upstream NoxTLS `v0.5.50` CMake build was checked outside BitBake, with and
 without the tools: both configurations installed 12 static archives and the
 SDK files; the default configuration also installed 15 tools. This verifies
 the upstream install layout, not Yocto compatibility.
@@ -33,8 +33,8 @@ the upstream install layout, not Yocto compatibility.
   setup script before running the commands below.
 - **Source fetch:** Git access to `https://github.com/argenox/noxtls.git`, or
   a Yocto download mirror containing the pinned revision. The recipe uses
-  upstream tag `v0.2.70` at commit
-  `3e6c69e6e47bc50496f66000d7277848343e8b47`.
+  upstream tag `v0.5.50` at commit
+  `131b18e47eada236d041408a7e3ab4c4b1e7d3ba`.
 - **Build dependencies:** the recipe inherits Yocto's `cmake` and `pkgconfig`
   classes. It declares no additional target recipe dependencies. Runtime
   dependencies of the command line tools are resolved by Yocto packaging.
