@@ -1,4 +1,4 @@
-name: Layer structure
+name: Layer structure and recipe validation
 
 on:
   pull_request:
@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - master
+  workflow_dispatch:
 
 jobs:
   structural-check:
@@ -14,3 +15,133 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate layer structure
         run: bash scripts/check-layer.sh
+
+  recipe-build-and-api-smoke:
+    runs-on: ubuntu-24.04
+    needs: structural-check
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config
+
+      - name: Verify recipe SRCREV, license MD5s, build profiles, and SDK APIs
+        run: |
+          set -euo pipefail
+
+          RECIPE="$(ls recipes-crypto/noxtls/noxtls_*.bb)"
+          PV="$(basename "$RECIPE" .bb | sed 's/^noxtls_//')"
+          SRCREV="$(sed -n 's/^SRCREV = "\([0-9a-f]\{40\}\)"/\1/p' "$RECIPE")"
+          LICENSE_MD5="$(sed -n 's/.*file:\/\/LICENSE\.md;md5=\([0-9a-f]\{32\}\).*/\1/p' "$RECIPE")"
+          COPYING_MD5="$(sed -n 's/.*file:\/\/COPYING\.md;md5=\([0-9a-f]\{32\}\).*/\1/p' "$RECIPE")"
+
+          test -n "$PV"
+          test -n "$SRCREV"
+          test -n "$LICENSE_MD5"
+          test -n "$COPYING_MD5"
+          echo "Testing meta-noxtls recipe $RECIPE (PV=$PV, SRCREV=$SRCREV)"
+
+          WORKDIR="$(mktemp -d)"
+          git clone https://github.com/argenox/noxtls.git "$WORKDIR/src"
+          git -C "$WORKDIR/src" checkout "$SRCREV"
+
+          # Verify LIC_FILES_CHKSUM MD5s match BitBake expectations on Linux
+          ACTUAL_LICENSE_MD5="$(md5sum "$WORKDIR/src/LICENSE.md" | awk '{print $1}')"
+          ACTUAL_COPYING_MD5="$(md5sum "$WORKDIR/src/COPYING.md" | awk '{print $1}')"
+          test "$ACTUAL_LICENSE_MD5" = "$LICENSE_MD5"
+          test "$ACTUAL_COPYING_MD5" = "$COPYING_MD5"
+          echo "License MD5 checksums verified: LICENSE.md=$ACTUAL_LICENSE_MD5 COPYING.md=$ACTUAL_COPYING_MD5"
+
+          # 1) Build and install default PACKAGECONFIG="tools" profile (matches EXTRA_OECMAKE)
+          STAGE_TOOLS="$WORKDIR/stage-tools"
+          cmake -S "$WORKDIR/src" -B "$WORKDIR/build-tools" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$STAGE_TOOLS" \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_APPLICATIONS=ON \
+            -DNOXTLS_APPLICATIONS_BINARY_DIR="$WORKDIR/build-tools/binary"
+          cmake --build "$WORKDIR/build-tools" --parallel
+          cmake --install "$WORKDIR/build-tools"
+
+          # Verify installed CLIs work
+          "$STAGE_TOOLS/bin/noxtls" -h | grep -q "Supported Commands"
+          "$STAGE_TOOLS/bin/tlscurl" -h | grep -q "Usage:"
+          "$STAGE_TOOLS/bin/certgen" -h | grep -q "Commands"
+
+          # 2) Build and install SDK-only profile (PACKAGECONFIG:remove = "tools")
+          STAGE_SDK="$WORKDIR/stage-sdk"
+          cmake -S "$WORKDIR/src" -B "$WORKDIR/build-sdk" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$STAGE_SDK" \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_APPLICATIONS=OFF \
+            -DNOXTLS_APPLICATIONS_BINARY_DIR="$WORKDIR/build-sdk/binary"
+          cmake --build "$WORKDIR/build-sdk" --parallel
+          cmake --install "$WORKDIR/build-sdk"
+
+          # 3) Compile and run consumer API smoke test via both pkg-config and CMake find_package(NoxTLS)
+          cat > "$WORKDIR/smoke.c" <<'EOF'
+          #include <stdio.h>
+          #include <string.h>
+          #include "noxtls_version.h"
+          #include "noxtls_sha256.h"
+          #include "noxtls_aes_gcm.h"
+          #include "noxtls_tls_common.h"
+
+          int main(void) {
+              noxtls_sha_ctx_t sha;
+              uint8_t digest[HASH_SHA256_OUT_LEN];
+              const uint8_t msg[3] = {'a', 'b', 'c'};
+              static const uint8_t expected_sha[32] = {
+                  0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,
+                  0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+                  0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,
+                  0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad
+              };
+              if (noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) return 1;
+              if (noxtls_sha256_update(&sha, msg, sizeof(msg)) != NOXTLS_RETURN_SUCCESS) return 2;
+              if (noxtls_sha256_finish(&sha, digest) != NOXTLS_RETURN_SUCCESS) return 3;
+              if (memcmp(digest, expected_sha, sizeof(expected_sha)) != 0) return 4;
+
+              uint8_t key[16] = {0};
+              uint8_t nonce[12] = {0};
+              uint8_t pt[16] = "NoxTLS-v0.5.50!";
+              uint8_t ct[16] = {0};
+              uint8_t dec[16] = {0};
+              uint8_t tag[16] = {0};
+              if (noxtls_aes_gcm_encrypt(key, NOXTLS_AES_128_BIT, nonce, NULL, 0, pt, sizeof(pt), ct, tag) != NOXTLS_RETURN_SUCCESS) return 5;
+              if (noxtls_aes_gcm_decrypt(key, NOXTLS_AES_128_BIT, nonce, NULL, 0, ct, sizeof(ct), tag, dec) != NOXTLS_RETURN_SUCCESS) return 6;
+              if (memcmp(pt, dec, sizeof(pt)) != 0) return 7;
+
+              tls_context_t tls;
+              if (noxtls_tls_context_init(&tls, TLS_ROLE_CLIENT, TLS_VERSION_1_3) != NOXTLS_RETURN_SUCCESS) return 8;
+              noxtls_tls_context_free(&tls);
+
+              printf("NOXTLS_SMOKE_OK %s\n", NOXTLS_VERSION_STRING);
+              return 0;
+          }
+          EOF
+
+          PKG_CONFIG_PATH="$STAGE_SDK/lib/pkgconfig" \
+            cc "$WORKDIR/smoke.c" -o "$WORKDIR/smoke_pc" \
+            $(PKG_CONFIG_PATH="$STAGE_SDK/lib/pkgconfig" pkg-config --cflags --libs noxtls)
+          OUT_PC="$("$WORKDIR/smoke_pc")"
+          echo "pkg-config smoke: $OUT_PC"
+          test "$OUT_PC" = "NOXTLS_SMOKE_OK $PV"
+
+          cat > "$WORKDIR/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.16)
+          project(noxtls_yocto_smoke C)
+          find_package(NoxTLS REQUIRED)
+          add_executable(smoke_cmake smoke.c)
+          target_link_libraries(smoke_cmake PRIVATE NoxTLS::noxtls)
+          EOF
+          cmake -S "$WORKDIR" -B "$WORKDIR/build-consumer" -DCMAKE_PREFIX_PATH="$STAGE_SDK"
+          cmake --build "$WORKDIR/build-consumer"
+          OUT_CM="$("$WORKDIR/build-consumer/smoke_cmake")"
+          echo "CMake smoke: $OUT_CM"
+          test "$OUT_CM" = "NOXTLS_SMOKE_OK $PV"
