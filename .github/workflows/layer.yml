@@ -102,7 +102,7 @@ jobs:
                   0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,
                   0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad
               };
-              if (noxtls_sha256_init(&sha, NOXTLS_HASH_SHA256) != NOXTLS_RETURN_SUCCESS) return 1;
+              if (noxtls_sha256_init(&sha, NOXTLS_HASH_SHA_256) != NOXTLS_RETURN_SUCCESS) return 1;
               if (noxtls_sha256_update(&sha, msg, sizeof(msg)) != NOXTLS_RETURN_SUCCESS) return 2;
               if (noxtls_sha256_finish(&sha, digest) != NOXTLS_RETURN_SUCCESS) return 3;
               if (memcmp(digest, expected_sha, sizeof(expected_sha)) != 0) return 4;
